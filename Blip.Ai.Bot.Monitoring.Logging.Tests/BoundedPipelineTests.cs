@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Text;
@@ -539,20 +539,20 @@ public class BoundedPipelineTests
     public async Task ByteProducerPreservesExactBytesNullKeyHeadersAndTopic()
     {
         var options = Options();
-        var producer = new Mock<IProducer<Null, byte[]>>();
+        var producer = new Mock<IProducer<byte[], byte[]>>();
         var bytes = Encoding.UTF8.GetBytes("{\"text\":\"Início 🎉\"}");
-        producer.Setup(p => p.ProduceAsync(options.Topic!, It.IsAny<Message<Null, byte[]>>(),
+        producer.Setup(p => p.ProduceAsync(options.Topic!, It.IsAny<Message<byte[], byte[]>>(),
                 It.IsAny<CancellationToken>()))
-            .Callback<string, Message<Null, byte[]>, CancellationToken>((_, message, token) =>
+            .Callback<string, Message<byte[], byte[]>, CancellationToken>((_, message, token) =>
             {
                 Assert.Same(bytes, message.Value);
                 Assert.Null(message.Key);
                 Assert.Null(message.Headers);
                 Assert.False(token.CanBeCanceled);
-            }).ReturnsAsync(new DeliveryResult<Null, byte[]>());
+            }).ReturnsAsync(new DeliveryResult<byte[], byte[]>());
         using var publisher = new KafkaLogBatchPublisher(options, producer.Object);
         await publisher.PublishAsync(new KafkaLogBatch { Events = new[] { bytes } }, CancellationToken.None);
-        producer.Verify(p => p.ProduceAsync(options.Topic!, It.IsAny<Message<Null, byte[]>>(),
+        producer.Verify(p => p.ProduceAsync(options.Topic!, It.IsAny<Message<byte[], byte[]>>(),
             It.IsAny<CancellationToken>()), Times.Once);
         Assert.Same(bytes, Serializers.ByteArray.Serialize(bytes,
             new SerializationContext(MessageComponentType.Value, options.Topic)));
@@ -562,30 +562,30 @@ public class BoundedPipelineTests
     public async Task NativeQueueFullObservesSubmittedDeliveriesBeforeReportingPartialFailure()
     {
         var options = Options();
-        var delivery = new TaskCompletionSource<DeliveryResult<Null, byte[]>>(
+        var delivery = new TaskCompletionSource<DeliveryResult<byte[], byte[]>>(
             TaskCreationOptions.RunContinuationsAsynchronously);
-        var producer = new Mock<IProducer<Null, byte[]>>();
-        producer.SetupSequence(p => p.ProduceAsync(options.Topic!, It.IsAny<Message<Null, byte[]>>(),
+        var producer = new Mock<IProducer<byte[], byte[]>>();
+        producer.SetupSequence(p => p.ProduceAsync(options.Topic!, It.IsAny<Message<byte[], byte[]>>(),
                 It.IsAny<CancellationToken>()))
             .Returns(delivery.Task).Throws(new KafkaException(new Error(ErrorCode.Local_QueueFull)));
         using var publisher = new KafkaLogBatchPublisher(options, producer.Object);
         var pending = publisher.PublishAsync(new KafkaLogBatch { Events = new[] { new byte[1], new byte[1] } },
             CancellationToken.None);
         Assert.False(pending.IsCompleted);
-        delivery.SetResult(new DeliveryResult<Null, byte[]>());
+        delivery.SetResult(new DeliveryResult<byte[], byte[]>());
         var error = await Assert.ThrowsAsync<PartialBatchException>(() => pending);
         Assert.Equal(1, error.Delivered);
-        producer.Verify(p => p.ProduceAsync(options.Topic!, It.IsAny<Message<Null, byte[]>>(),
+        producer.Verify(p => p.ProduceAsync(options.Topic!, It.IsAny<Message<byte[], byte[]>>(),
             It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 
     [Fact]
     public async Task ManagedCancellationDoesNotReleaseNativeDeliveryOwnership()
     {
-        var delivery = new TaskCompletionSource<DeliveryResult<Null, byte[]>>(
+        var delivery = new TaskCompletionSource<DeliveryResult<byte[], byte[]>>(
             TaskCreationOptions.RunContinuationsAsynchronously);
-        var producer = new Mock<IProducer<Null, byte[]>>();
-        producer.Setup(p => p.ProduceAsync(It.IsAny<string>(), It.IsAny<Message<Null, byte[]>>(),
+        var producer = new Mock<IProducer<byte[], byte[]>>();
+        producer.Setup(p => p.ProduceAsync(It.IsAny<string>(), It.IsAny<Message<byte[], byte[]>>(),
             It.IsAny<CancellationToken>())).Returns(delivery.Task);
         using var publisher = new KafkaLogBatchPublisher(Options(), producer.Object);
         using var cancellation = new CancellationTokenSource();
@@ -593,7 +593,7 @@ public class BoundedPipelineTests
             cancellation.Token);
         cancellation.Cancel();
         Assert.False(publish.IsCompleted);
-        delivery.SetResult(new DeliveryResult<Null, byte[]>());
+        delivery.SetResult(new DeliveryResult<byte[], byte[]>());
         await publish;
     }
 
@@ -602,11 +602,11 @@ public class BoundedPipelineTests
     {
         var options = Options();
         options.BatchMaxCount = 1;
-        var producer = new Mock<IProducer<Null, byte[]>>();
+        var producer = new Mock<IProducer<byte[], byte[]>>();
         using var publisher = new KafkaLogBatchPublisher(options, producer.Object);
         await Assert.ThrowsAsync<ArgumentException>(() => publisher.PublishAsync(
             new KafkaLogBatch { Events = new[] { new byte[1], new byte[1] } }, CancellationToken.None));
-        producer.Verify(p => p.ProduceAsync(It.IsAny<string>(), It.IsAny<Message<Null, byte[]>>(),
+        producer.Verify(p => p.ProduceAsync(It.IsAny<string>(), It.IsAny<Message<byte[], byte[]>>(),
             It.IsAny<CancellationToken>()), Times.Never);
     }
 

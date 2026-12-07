@@ -1,19 +1,19 @@
-using Blip.Ai.Bot.Monitoring.Logging.Models;
+﻿using Blip.Ai.Bot.Monitoring.Logging.Models;
 using Confluent.Kafka;
 
 namespace Blip.Ai.Bot.Monitoring.Logging.Clients;
 
 internal sealed class KafkaLogBatchPublisher : IKafkaLogBatchPublisher
 {
-    private readonly IProducer<Null, byte[]> _producer;
+    private readonly IProducer<byte[], byte[]> _producer;
     private readonly string _topic;
     private readonly int _maximumBatchCount;
 
     public KafkaLogBatchPublisher(KafkaOptions options)
-        : this(options, new ProducerBuilder<Null, byte[]>(CreateConfig(options))
-            .SetValueSerializer(Serializers.ByteArray).Build()) { }
+        : this(options, new ProducerBuilder<byte[], byte[]>(CreateConfig(options))
+            .SetKeySerializer(Serializers.ByteArray).SetValueSerializer(Serializers.ByteArray).Build()) { }
 
-    internal KafkaLogBatchPublisher(KafkaOptions options, IProducer<Null, byte[]> producer)
+    internal KafkaLogBatchPublisher(KafkaOptions options, IProducer<byte[], byte[]> producer)
     {
         _producer = producer;
         _topic = options.Topic!;
@@ -52,14 +52,16 @@ internal sealed class KafkaLogBatchPublisher : IKafkaLogBatchPublisher
         if (batch.Events.Length > _maximumBatchCount)
             throw new ArgumentException("Batch exceeds the configured count budget.", nameof(batch));
         cancellationToken.ThrowIfCancellationRequested();
-        var deliveries = new List<Task<DeliveryResult<Null, byte[]>>>(batch.Events.Length);
+        var deliveries = new List<Task<DeliveryResult<byte[], byte[]>>>(batch.Events.Length);
         try
         {
-            foreach (var bytes in batch.Events)
+            for (var index = 0; index < batch.Events.Length; index++)
             {
                 // This fan-out is bounded by BatchMaxCount. Native delivery reports, not managed
                 // cancellation, determine when the producer releases ownership of these bytes.
-                deliveries.Add(_producer.ProduceAsync(_topic, new Message<Null, byte[]> { Value = bytes }));
+                var topic = batch.Topics?[index] ?? _topic;
+                var message = new Message<byte[], byte[]> { Key = batch.Keys?[index]!, Value = batch.Events[index] };
+                deliveries.Add(_producer.ProduceAsync(topic, message));
             }
             await Task.WhenAll(deliveries).ConfigureAwait(false);
         }

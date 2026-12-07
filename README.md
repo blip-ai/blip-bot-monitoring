@@ -181,6 +181,61 @@ oversize, serialization error, expired, delivery failed, canceled, shutdown, and
 Admitted/abandoned and eventual delivery outcomes can overlap; eligibility timeouts also overlap
 the current event's ineligible drop. Do not sum these operational counters as disjoint events.
 Alert on sustained drops, abandonment, and saturated ownership, not individual event exceptions.
+The outcomes `schema unavailable` and `tenant unavailable` are specific to Avro mode (see below).
+
+### Avro publishing (opt-in)
+
+By default every event is a JSON record on `KafkaOptions.Topic`. Setting `KafkaOptions.Avro.Enabled = true`
+changes the routing so the downstream Flink job that parsed the JSON, resolved the tenant and computed the
+`event_id` is no longer needed for these events:
+
+| Event | Destination | Format |
+| --- | --- | --- |
+| Carries `Data.inputTrace` | `KafkaOptions.InputTraceTopic` | JSON, same payload as before, no key |
+| Title `Input Processing` / `InputProcessing` without `inputTrace` | dropped | |
+| Any other event | `KafkaOptions.Topic` (the shared `monitoring.silver.monitoring_logs` topic) | Avro, Confluent wire format, Avro key `{event_id}` |
+
+The Avro record has exactly the columns the Flink statement
+`silver-monitoring/02_populate_silver_monitoring_logs.sql` produced (`tenant_id`, `event_id` as
+`MD5(tenant|Title|To|From|StateId|Datetime)`, `created_at` truncated to milliseconds, `Data.*` columns,
+`properties`). Keep `SilverLogMapper` and that statement in sync.
+
+```csharp
+var options = new LoggingOptions
+{
+  Cluster = "prod",
+  Kafka = new KafkaOptions
+  {
+    BootstrapServers = "...", SaslUsername = "...", SaslPassword = "...",
+    Topic = "prod.monitoring.silver.monitoring_logs",
+    InputTraceTopic = "prod-monitoring-traces",
+    Avro = new AvroOptions
+    {
+      Enabled = true,
+      SchemaRegistryUrl = "https://psrc-xxxxx.region.provider.confluent.cloud",
+      SchemaRegistryUsername = "<schema registry api key>",
+      SchemaRegistryPassword = "<schema registry api secret>",
+      ValueSubject = "prod.monitoring.silver.monitoring_logs-value",
+      // KeySubject defaults to the value subject with "-value" replaced by "-key".
+    },
+  },
+};
+
+var logger = new BlipMonitoringLogger(options, ownsKafkaLogClient: true,
+    eligibilityCheckAsync: ..., tenantLookup: myTenantLookup);
+```
+
+- The Schema Registry is used with basic auth. The **subject is configuration**: it is used as is and never
+  derived from the topic name. Schemas are never registered by this library; the subjects must exist.
+- The latest key and value schemas are loaded in the background at startup (retry with backoff) and cached with
+  their ids. There is no Schema Registry call per event. Until they load, non-trace events are dropped as
+  `schema unavailable`. Fields the library does not know are written as null when the schema allows it.
+- `IMonitoringTenantLookup.TryGetTenant` must answer without waiting. Return `false` while the tenant is not
+  known (the event is dropped as `tenant unavailable` instead of being published with a wrong `event_id`);
+  return `true` with a null tenant when the bot definitively has none (`unknown` is used, like the Flink job).
+- `KafkaOptions.IsValid()` requires the Schema Registry URL, credentials, subject and a trace topic different
+  from `Topic` when Avro is enabled. With Avro enabled and no tenant lookup the logger stays disabled.
+- Events are produced with a key only in Avro mode. Existing JSON-only deployments are unchanged.
 
 Run the broker-free deterministic scenarios with:
 

@@ -5,7 +5,8 @@ namespace Blip.Ai.Bot.Monitoring.Logging.Models;
 public enum MonitoringOutcome
 {
     Disabled, Full, Filtered, Ineligible, EligibilityTimeout, SerializationError,
-    Oversize, Shutdown, DeliveryFailed, Delivered, Expired, Admitted, Abandoned, Canceled
+    Oversize, Shutdown, DeliveryFailed, Delivered, Expired, Admitted, Abandoned, Canceled,
+    SchemaUnavailable, TenantUnavailable
 }
 
 /// <summary>Per-instance atomic counters, also exported by the Blip.Monitoring meter.</summary>

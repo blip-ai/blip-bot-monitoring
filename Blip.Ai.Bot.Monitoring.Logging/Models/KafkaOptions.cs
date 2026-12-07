@@ -26,6 +26,20 @@
         public string? Topic { get; set; }
 
         /// <summary>
+        /// Gets or sets the Avro publishing settings. Null or disabled keeps every event as JSON on <see cref="Topic"/>.
+        /// </summary>
+        public AvroOptions? Avro { get; set; }
+
+        /// <summary>
+        /// Gets or sets the JSON topic that receives events carrying <c>Data.inputTrace</c> when Avro
+        /// publishing is enabled. Those events never go to <see cref="Topic"/> in that mode.
+        /// </summary>
+        public string? InputTraceTopic { get; set; }
+
+        /// <summary>Gets whether events are published as Avro.</summary>
+        public bool IsAvroEnabled => Avro?.Enabled == true;
+
+        /// <summary>
         /// Gets or sets the maximum accumulated event payload bytes before flushing a batch.
         /// </summary>
         public int BatchMaxBytes { get; set; } = 1024 * 1024;
@@ -94,6 +108,8 @@
         {
             return !string.IsNullOrWhiteSpace(BootstrapServers)
                 && !string.IsNullOrWhiteSpace(Topic)
+                && (!IsAvroEnabled || (Avro!.IsValid() && !string.IsNullOrWhiteSpace(InputTraceTopic)
+                    && !string.Equals(InputTraceTopic, Topic, StringComparison.Ordinal)))
                 && !string.IsNullOrWhiteSpace(SaslUsername)
                 && !string.IsNullOrWhiteSpace(SaslPassword)
                 && BatchMaxBytes > 0

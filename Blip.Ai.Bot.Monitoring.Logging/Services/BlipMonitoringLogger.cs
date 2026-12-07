@@ -30,9 +30,10 @@ public class BlipMonitoringLogger : ILazyBlipLogger, IDisposable, IAsyncDisposab
     public BlipMonitoringLogger(LoggingOptions options, bool ownsKafkaLogClient,
         Func<string, CancellationToken, Task<bool>>? eligibilityCheckAsync = null,
         IKafkaLogClient? kafkaLogClient = null, ILogger? logger = null,
-        HashSet<string>? monitoringDetailedFilteredTitles = null)
+        HashSet<string>? monitoringDetailedFilteredTitles = null,
+        IMonitoringTenantLookup? tenantLookup = null)
         : this(options, null, kafkaLogClient, logger, monitoringDetailedFilteredTitles,
-            ownsKafkaLogClient, eligibilityCheckAsync) { }
+            ownsKafkaLogClient, eligibilityCheckAsync, tenantLookup) { }
 
     // Keep the original constructor signature for already compiled consumers.
     public BlipMonitoringLogger(LoggingOptions options,
@@ -47,7 +48,8 @@ public class BlipMonitoringLogger : ILazyBlipLogger, IDisposable, IAsyncDisposab
         IKafkaLogClient? kafkaLogClient, ILogger? logger,
         HashSet<string>? monitoringDetailedFilteredTitles,
         bool ownsKafkaLogClient,
-        Func<string, CancellationToken, Task<bool>>? eligibilityCheckAsync)
+        Func<string, CancellationToken, Task<bool>>? eligibilityCheckAsync,
+        IMonitoringTenantLookup? tenantLookup = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         if (options.MaxConcurrentPreparations <= 0 || options.EligibilityTimeoutMilliseconds <= 0 ||
@@ -64,9 +66,11 @@ public class BlipMonitoringLogger : ILazyBlipLogger, IDisposable, IAsyncDisposab
             ? new HashSet<string>(monitoringDetailedFilteredTitles, StringComparer.OrdinalIgnoreCase) : null;
         _kafkaLogClient = kafkaLogClient;
         _ownsKafkaLogClient = ownsKafkaLogClient;
-        if (_enabled && kafkaLogClient == null && options.Kafka?.IsValid() == true)
+        if (_enabled && kafkaLogClient == null && options.Kafka?.IsValid() == true
+            && (!options.Kafka.IsAvroEnabled || tenantLookup != null))
         {
-            _kafkaLogClient = new KafkaLogClient(options.Kafka, logger, options.IsEnabledLoggingJsonParseErrors);
+            _kafkaLogClient = new KafkaLogClient(options.Kafka, logger, options.IsEnabledLoggingJsonParseErrors,
+                tenantLookup);
             _ownsKafkaLogClient = true;
         }
     }

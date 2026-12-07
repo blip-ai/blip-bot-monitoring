@@ -15,6 +15,7 @@ public class KafkaLogClient : ILazyKafkaLogClient, IDisposable, IAsyncDisposable
     private readonly IKafkaLogBatchPublisher _publisher;
     private readonly Channel<SerializedEvent> _channel;
     private readonly Task _worker;
+    private readonly ILogEventRouter? _router;
     private readonly CancellationTokenSource _stop = new();
     private readonly JsonSerializerOptions _jsonOptions;
     private readonly object _gate = new();
@@ -29,8 +30,9 @@ public class KafkaLogClient : ILazyKafkaLogClient, IDisposable, IAsyncDisposable
     public int RetainedCount { get { lock (_gate) return _reservedCount; } }
 
     public KafkaLogClient(KafkaOptions options, ILogger? logger = null,
-        bool enabledLoggingJsonErrors = false)
-        : this(options, CreatePublisher(options), logger, enabledLoggingJsonErrors) { }
+        bool enabledLoggingJsonErrors = false, IMonitoringTenantLookup? tenantLookup = null)
+        : this(options, CreatePublisher(options), logger, enabledLoggingJsonErrors,
+            CreateRouter(options, tenantLookup, logger)) { }
 
     private static IKafkaLogBatchPublisher CreatePublisher(KafkaOptions options)
     {
@@ -39,12 +41,22 @@ public class KafkaLogClient : ILazyKafkaLogClient, IDisposable, IAsyncDisposable
         return new KafkaLogBatchPublisher(options);
     }
 
+    private static ILogEventRouter? CreateRouter(KafkaOptions options, IMonitoringTenantLookup? tenantLookup,
+        ILogger? logger)
+    {
+        if (!options.IsAvroEnabled) return null;
+        if (tenantLookup == null)
+            throw new ArgumentException("Avro publishing requires a tenant lookup.", nameof(tenantLookup));
+        return new AvroLogEventRouter(options, tenantLookup, logger);
+    }
+
     internal KafkaLogClient(KafkaOptions options, IKafkaLogBatchPublisher publisher,
-        ILogger? logger = null, bool enabledLoggingJsonErrors = false)
+        ILogger? logger = null, bool enabledLoggingJsonErrors = false, ILogEventRouter? router = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(publisher);
         if (!options.IsValid()) throw new ArgumentException("Kafka options are invalid.", nameof(options));
+        _router = router;
         // A caller mutating configuration later must not invalidate reservations.
         _options = new KafkaOptions
         {
@@ -113,13 +125,26 @@ public class KafkaLogClient : ILazyKafkaLogClient, IDisposable, IAsyncDisposable
                 JsonSerializer.Serialize(writer, logEntry, _jsonOptions);
             }
             var bytes = buffer.ToArray();
+            byte[]? key = null;
+            string? topic = null;
+            if (_router != null)
+            {
+                if (!_router.TryRoute(bytes, out var routed, out var declined))
+                {
+                    Diagnostics.Record(declined);
+                    return false;
+                }
+                bytes = routed.Value;
+                key = routed.Key;
+                topic = routed.Topic;
+            }
             lock (_gate)
             {
                 _reservedBytes -= reservation - bytes.Length;
                 MonitoringDiagnostics.Reserve(bytes.Length - reservation, 0);
                 reservation = bytes.Length;
                 if (!_disposed && !cancellationToken.IsCancellationRequested &&
-                    _channel.Writer.TryWrite(new SerializedEvent(bytes, admittedAt)))
+                    _channel.Writer.TryWrite(new SerializedEvent(bytes, admittedAt, key, topic)))
                 {
                     reservation = -1; // Worker now owns the count and exact-byte reservation.
                     Diagnostics.Record(MonitoringOutcome.Admitted);
@@ -227,7 +252,8 @@ public class KafkaLogClient : ILazyKafkaLogClient, IDisposable, IAsyncDisposable
     private async Task FlushAsync(List<SerializedEvent> batch)
     {
         if (batch.Count == 0) return;
-        var events = batch.Where(entry => !IsExpired(entry)).Select(entry => entry.Bytes).ToArray();
+        var live = batch.Where(entry => !IsExpired(entry)).ToArray();
+        var events = live.Select(entry => entry.Bytes).ToArray();
         var expired = batch.Count - events.Length;
         if (expired > 0) Diagnostics.Record(MonitoringOutcome.Expired, expired);
         try
@@ -235,7 +261,13 @@ public class KafkaLogClient : ILazyKafkaLogClient, IDisposable, IAsyncDisposable
             // Never replay an entire batch: an earlier record may already have reached Kafka.
             if (events.Length > 0)
             {
-                await _publisher.PublishAsync(new KafkaLogBatch { Events = events, Datetime = DateTime.UtcNow },
+                await _publisher.PublishAsync(new KafkaLogBatch
+                    {
+                        Events = events,
+                        Keys = live.Any(entry => entry.Key != null) ? live.Select(entry => entry.Key).ToArray() : null,
+                        Topics = live.Any(entry => entry.Topic != null) ? live.Select(entry => entry.Topic).ToArray() : null,
+                        Datetime = DateTime.UtcNow,
+                    },
                     _stop.Token).ConfigureAwait(false);
                 Diagnostics.Record(MonitoringOutcome.Delivered, events.Length);
             }
@@ -312,8 +344,8 @@ public class KafkaLogClient : ILazyKafkaLogClient, IDisposable, IAsyncDisposable
     {
         try { _publisher.Dispose(); }
         catch (Exception) { Diagnostics.Record(MonitoringOutcome.Shutdown); }
-        finally { _stop.Dispose(); }
+        finally { _router?.Dispose(); _stop.Dispose(); }
     }
 
-    private sealed record SerializedEvent(byte[] Bytes, long CreatedAt);
+    private sealed record SerializedEvent(byte[] Bytes, long CreatedAt, byte[]? Key = null, string? Topic = null);
 }
